@@ -530,12 +530,40 @@
         <p>© 2026 RK Computer CSC Kendra • आर.के. कंप्यूटर एवं सीएससी केंद्र, झाँसी</p>
     </footer>
 
+    <!-- Firebase SDK (Module) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, serverTimestamp, doc, updateDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+        import { getStorage, ref, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyD5nwEigyIqee6WDdaG77TjmVB0EbPJRp4",
+            authDomain: "rk-csc-print.firebaseapp.com",
+            projectId: "rk-csc-print",
+            storageBucket: "rk-csc-print.firebasestorage.app",
+            messagingSenderId: "343715599277",
+            appId: "1:343715599277:web:6e7b53b8c1305da5248724"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        window.db = getFirestore(app);
+        window.storage = getStorage(app);
+        window.fb = { collection, addDoc, onSnapshot, query, orderBy, serverTimestamp, doc, updateDoc, ref, uploadBytes, getDownloadURL };
+        window.dispatchEvent(new Event('firebase-ready'));
+    </script>
+
+    <!-- Non-blocking Hindi Toast Notification -->
+    <div id="toast-box" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] bg-slate-900 text-white text-xs sm:text-sm font-bold px-5 py-3 rounded-xl shadow-2xl border border-slate-700 flex items-center gap-2 no-print">
+        <i id="toast-icon" class="fa-solid fa-circle-info text-cscOrange"></i>
+        <span id="toast-text">सूचना</span>
+    </div>
+
     <!-- Application Logic -->
     <script>
         // ============================================================
         // CONFIGURATION — आप यहाँ से PIN और Print Rates बदल सकते हैं
         // ============================================================
-        const OWNER_PIN = '9569'; // <--- ओनर पैनल का नया पासवर्ड/पिन (9569)
+        const OWNER_PIN = '9569'; // <--- ओनर पैनल का पासवर्ड/पिन (9569)
 
         const RATES = {
             bw: {
@@ -543,34 +571,38 @@
                 duplex: 3   // B&W दोनों तरफ: ₹3 / पेज
             },
             color: {
-                single: 10, // Color एक तरफ: ₹10 / पेज (यहाँ बदल सकते हैं)
-                duplex: 15  // Color दोनों तरफ: ₹15 / पेज (यहाँ बदल सकते हैं)
+                single: 10, // Color एक तरफ: ₹10 / पेज
+                duplex: 15  // Color दोनों तरफ: ₹15 / पेज
             }
         };
 
-        /*
-         * ============================================================
-         * FIREBASE INTEGRATION (Optional: Real-Time Mobile -> PC Sync)
-         * ============================================================
-         * जब आप इस वेबसाइट को इंटरनेट पर लाइव करें, तो नीचे अपना
-         * Firebase config पेस्ट करके Firestore/Storage जोड़ सकते हैं:
-         *
-         * const firebaseConfig = {
-         *   apiKey: "YOUR_API_KEY",
-         *   authDomain: "YOUR_PROJECT.firebaseapp.com",
-         *   projectId: "YOUR_PROJECT_ID",
-         *   storageBucket: "YOUR_PROJECT.appspot.com",
-         *   messagingSenderId: "YOUR_SENDER_ID",
-         *   appId: "YOUR_APP_ID"
-         * };
-         */
-
-        const STORAGE_KEY = 'rk_csc_scan_print_orders_v2';
         const TOKEN_KEY = 'rk_csc_scan_print_token_v2';
 
         // App State
-        let selectedFiles = []; // Array of { name, type, size, dataUrl }
+        let selectedFiles = []; // Array of { name, type, sizeText, file }
         let isOwnerUnlocked = false;
+        let currentOrders = [];
+        let unsubscribeOrders = null;
+        let isInitialSnapshot = true;
+
+        // Toast Helper
+        let toastTimer = null;
+        function showToast(message, type = 'info') {
+            const box = document.getElementById('toast-box');
+            const icon = document.getElementById('toast-icon');
+            const text = document.getElementById('toast-text');
+            text.textContent = message;
+            if (type === 'error') {
+                icon.className = 'fa-solid fa-circle-exclamation text-rose-400';
+            } else if (type === 'success') {
+                icon.className = 'fa-solid fa-circle-check text-emerald-400';
+            } else {
+                icon.className = 'fa-solid fa-circle-info text-cscOrange';
+            }
+            box.classList.remove('hidden');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => box.classList.add('hidden'), 4000);
+        }
 
         // DOM Elements
         const customerView = document.getElementById('customer-view');
@@ -586,6 +618,7 @@
         const fileInput = document.getElementById('file-input');
         const selectedFilesList = document.getElementById('selected-files-list');
         const fileError = document.getElementById('file-error');
+        const submitBtn = document.getElementById('submit-btn');
 
         const pagesInput = document.getElementById('pages-input');
         const copiesInput = document.getElementById('copies-input');
@@ -617,30 +650,12 @@
             }
         }
 
-        // ==========================================
-        // LOCAL STORAGE HELPERS
-        // ==========================================
-        function getOrders() {
-            try {
-                return JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
-            } catch {
-                return [];
-            }
-        }
-
-        function saveOrders(orders) {
-            try {
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(orders));
-            } catch (e) {
-                console.warn('Storage quota reached:', e);
-            }
-        }
-
         function getNextToken() {
+            const randomPart = Math.floor(100 + Math.random() * 900);
             const last = parseInt(localStorage.getItem(TOKEN_KEY) || '100', 10);
             const next = last + 1;
             localStorage.setItem(TOKEN_KEY, String(next));
-            return `#${next}`;
+            return `#${next > 100 ? next : randomPart}`;
         }
 
         function formatBytes(bytes) {
@@ -723,82 +738,110 @@
 
             fileError.classList.add('hidden');
             files.forEach(file => {
-                const reader = new FileReader();
-                reader.onload = (ev) => {
-                    const dataUrl = ev.target.result;
-                    selectedFiles.push({
-                        name: file.name,
-                        type: file.type || 'application/octet-stream',
-                        sizeText: formatBytes(file.size),
-                        dataUrl: dataUrl && dataUrl.length < 1500000 ? dataUrl : null
-                    });
-                    renderSelectedFiles();
-                    if (parseInt(pagesInput.value, 10) < selectedFiles.length) {
-                        pagesInput.value = selectedFiles.length;
-                        updatePriceCalculation();
-                    }
-                };
-                reader.readAsDataURL(file);
+                selectedFiles.push({
+                    name: file.name,
+                    type: file.type || 'application/octet-stream',
+                    sizeText: formatBytes(file.size),
+                    file: file
+                });
             });
+            renderSelectedFiles();
+            if (parseInt(pagesInput.value, 10) < selectedFiles.length) {
+                pagesInput.value = selectedFiles.length;
+                updatePriceCalculation();
+            }
             fileInput.value = '';
         });
 
         // ==========================================
-        // CUSTOMER FORM SUBMIT
+        // CUSTOMER FORM SUBMIT -> FIREBASE STORAGE & FIRESTORE
         // ==========================================
-        document.getElementById('print-request-form').addEventListener('submit', (e) => {
+        document.getElementById('print-request-form').addEventListener('submit', async (e) => {
             e.preventDefault();
             if (selectedFiles.length === 0) {
                 fileError.classList.remove('hidden');
                 return;
             }
 
-            const calc = updatePriceCalculation();
-            const token = getNextToken();
-            const custName = document.getElementById('customer-name').value.trim() || 'ग्राहक (नाम नहीं दिया)';
-            const custMobile = document.getElementById('customer-mobile').value.trim() || '—';
-            const now = new Date();
-            const timeStr = now.toLocaleTimeString('hi-IN', { hour: '2-digit', minute: '2-digit' });
+            if (!window.db || !window.storage || !window.fb) {
+                showToast('Firebase अभी लोड हो रहा है, कृपया 2 सेकंड बाद फिर से प्रयास करें।', 'error');
+                return;
+            }
 
-            const newOrder = {
-                id: 'ord_' + Date.now(),
-                token: token,
-                customerName: custName,
-                customerMobile: custMobile,
-                files: selectedFiles.map(f => ({ ...f })),
-                printType: calc.printType === 'bw' ? 'ब्लैक & व्हाइट' : 'कलर',
-                printSide: calc.printSide === 'single' ? 'एक तरफ (Single)' : 'दोनों तरफ (Duplex)',
-                pages: calc.pages,
-                copies: calc.copies,
-                totalAmount: calc.total,
-                time: timeStr,
-                status: 'Pending'
-            };
+            const originalBtnHtml = submitBtn.innerHTML;
+            submitBtn.disabled = true;
+            submitBtn.classList.add('opacity-75', 'cursor-not-allowed');
+            submitBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>फाइलें अपलोड हो रही हैं...</span>`;
 
-            const orders = getOrders();
-            orders.unshift(newOrder);
-            saveOrders(orders);
-            playNotificationBeep();
+            try {
+                const { ref, uploadBytes, getDownloadURL, collection, addDoc, serverTimestamp } = window.fb;
+                const uploadedFiles = [];
 
-            // Show Confirmation
-            document.getElementById('token-display').textContent = token;
-            document.getElementById('confirmation-summary').innerHTML = `
-                <div class="flex justify-between"><span>फाइलें:</span><strong>${newOrder.files.length} फाइल</strong></div>
-                <div class="flex justify-between"><span>सेटिंग:</span><strong>${newOrder.printType} • ${newOrder.printSide}</strong></div>
-                <div class="flex justify-between"><span>पेज × कॉपी:</span><strong>${newOrder.pages} × ${newOrder.copies}</strong></div>
-                <div class="flex justify-between pt-2 border-t border-slate-200 text-base"><span class="font-bold">कुल शुल्क (कैश):</span><strong class="text-cscBlue">₹${newOrder.totalAmount}</strong></div>
-            `;
+                for (let i = 0; i < selectedFiles.length; i++) {
+                    const item = selectedFiles[i];
+                    submitBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>फाइल अपलोड हो रही है (${i + 1}/${selectedFiles.length})...</span>`;
+                    const safeName = item.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+                    const storagePath = `print_requests/${Date.now()}_${safeName}`;
+                    const fileRef = ref(window.storage, storagePath);
+                    await uploadBytes(fileRef, item.file);
+                    const downloadUrl = await getDownloadURL(fileRef);
+                    uploadedFiles.push({
+                        name: item.name,
+                        url: downloadUrl,
+                        type: item.type
+                    });
+                }
 
-            uploadCard.classList.add('hidden');
-            confirmationCard.classList.remove('hidden');
+                const calc = updatePriceCalculation();
+                const token = getNextToken();
+                const custName = document.getElementById('customer-name').value.trim() || 'ग्राहक (नाम नहीं दिया)';
+                const custMobile = document.getElementById('customer-mobile').value.trim() || '—';
 
-            // Reset Form
-            selectedFiles = [];
-            renderSelectedFiles();
-            document.getElementById('print-request-form').reset();
-            pagesInput.value = 1;
-            copiesInput.value = 1;
-            updatePriceCalculation();
+                const orderDoc = {
+                    token: token,
+                    customerName: custName,
+                    mobile: custMobile,
+                    printType: calc.printType === 'bw' ? 'ब्लैक & व्हाइट' : 'कलर',
+                    side: calc.printSide === 'single' ? 'एक तरफ (Single)' : 'दोनों तरफ (Duplex)',
+                    pages: calc.pages,
+                    copies: calc.copies,
+                    totalAmount: calc.total,
+                    files: uploadedFiles,
+                    status: 'Pending',
+                    createdAt: serverTimestamp()
+                };
+
+                await addDoc(collection(window.db, 'printOrders'), orderDoc);
+                playNotificationBeep();
+                showToast('आपकी प्रिंट रिक्वेस्ट सफलतापूर्वक भेज दी गई!', 'success');
+
+                // Show Confirmation
+                document.getElementById('token-display').textContent = token;
+                document.getElementById('confirmation-summary').innerHTML = `
+                    <div class="flex justify-between"><span>फाइलें:</span><strong>${uploadedFiles.length} फाइल</strong></div>
+                    <div class="flex justify-between"><span>सेटिंग:</span><strong>${orderDoc.printType} • ${orderDoc.side}</strong></div>
+                    <div class="flex justify-between"><span>पेज × कॉपी:</span><strong>${orderDoc.pages} × ${orderDoc.copies}</strong></div>
+                    <div class="flex justify-between pt-2 border-t border-slate-200 text-base"><span class="font-bold">कुल शुल्क (कैश):</span><strong class="text-cscBlue">₹${orderDoc.totalAmount}</strong></div>
+                `;
+
+                uploadCard.classList.add('hidden');
+                confirmationCard.classList.remove('hidden');
+
+                // Reset Form
+                selectedFiles = [];
+                renderSelectedFiles();
+                document.getElementById('print-request-form').reset();
+                pagesInput.value = 1;
+                copiesInput.value = 1;
+                updatePriceCalculation();
+            } catch (err) {
+                console.error('Firebase upload/save error:', err);
+                showToast('फाइल अपलोड करने में समस्या आई। कृपया इंटरनेट या Firebase नियम जांचें।', 'error');
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.classList.remove('opacity-75', 'cursor-not-allowed');
+                submitBtn.innerHTML = originalBtnHtml;
+            }
         });
 
         document.getElementById('send-another-btn').addEventListener('click', () => {
@@ -823,7 +866,7 @@
             ownerDashboardView.classList.remove('hidden');
             toggleBtnIcon.className = 'fa-solid fa-arrow-left';
             toggleBtnText.textContent = 'ग्राहक पेज';
-            renderOrders();
+            startRealtimeOrdersListener();
         }
 
         toggleOwnerBtn.addEventListener('click', () => {
@@ -858,21 +901,59 @@
         document.getElementById('test-sound-btn').addEventListener('click', playNotificationBeep);
 
         // ==========================================
-        // OWNER ORDER QUEUE
+        // REAL-TIME FIRESTORE ORDER QUEUE (Owner)
         // ==========================================
+        function startRealtimeOrdersListener() {
+            if (unsubscribeOrders || !window.db || !window.fb) return;
+            const { collection, query, orderBy, onSnapshot } = window.fb;
+            const q = query(collection(window.db, 'printOrders'), orderBy('createdAt', 'desc'));
+
+            isInitialSnapshot = true;
+            unsubscribeOrders = onSnapshot(q, (snapshot) => {
+                let hasNewPending = false;
+                if (!isInitialSnapshot) {
+                    snapshot.docChanges().forEach((change) => {
+                        if (change.type === 'added' && change.doc.data().status === 'Pending') {
+                            hasNewPending = true;
+                        }
+                    });
+                }
+                isInitialSnapshot = false;
+
+                currentOrders = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+                renderOrders(currentOrders);
+
+                if (hasNewPending && isOwnerUnlocked) {
+                    playNotificationBeep();
+                    showToast('नई प्रिंट रिक्वेस्ट आई है!', 'info');
+                }
+            }, (err) => {
+                console.error('Firestore listener error:', err);
+                showToast('ऑर्डर लोड करने में समस्या आई। कृपया Firebase सेटिंग्स जांचें।', 'error');
+            });
+        }
+
         function getStatusBadge(status) {
             if (status === 'Accepted') return '<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-blue-100 text-cscBlue">Accepted (स्वीकृत)</span>';
             if (status === 'Completed') return '<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-green-100 text-cscGreen">Completed (हो गया)</span>';
             return '<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800">Pending (प्रतीक्षा में)</span>';
         }
 
-        function renderOrders() {
-            const orders = getOrders();
+        function formatOrderTime(createdAt) {
+            try {
+                if (createdAt && typeof createdAt.toDate === 'function') {
+                    return createdAt.toDate().toLocaleTimeString('hi-IN', { hour: '2-digit', minute: '2-digit' });
+                }
+            } catch {}
+            return 'अभी-अभी';
+        }
+
+        function renderOrders(orders) {
             const container = document.getElementById('orders-container');
             const emptyState = document.getElementById('empty-orders-state');
             container.innerHTML = '';
 
-            if (orders.length === 0) {
+            if (!orders || orders.length === 0) {
                 emptyState.classList.remove('hidden');
                 return;
             }
@@ -881,27 +962,30 @@
             orders.forEach(order => {
                 const card = document.createElement('div');
                 card.className = 'bg-white rounded-2xl p-5 shadow-sm border border-slate-200';
+                const files = order.files || [];
+                const firstFileUrl = files[0]?.url || '';
 
-                const fileChips = (order.files || []).map((f, fIdx) => `
-                    <button onclick="openFilePreview('${order.id}', ${fIdx})" class="inline-flex items-center gap-1.5 bg-slate-100 hover:bg-blue-50 text-slate-800 hover:text-cscBlue text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-200 transition-colors">
+                const fileChips = files.map((f) => `
+                    <a href="${f.url}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 bg-slate-100 hover:bg-blue-50 text-slate-800 hover:text-cscBlue text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-200 transition-colors">
                         <i class="fa-solid ${f.type === 'application/pdf' ? 'fa-file-pdf text-rose-500' : 'fa-file-image text-blue-500'}"></i>
-                        <span class="max-w-[140px] truncate">${f.name}</span>
-                    </button>
+                        <span class="max-w-[160px] truncate">${f.name}</span>
+                        <i class="fa-solid fa-arrow-up-right-from-square text-[10px] opacity-60"></i>
+                    </a>
                 `).join('');
 
                 card.innerHTML = `
                     <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-3 mb-3 border-b border-slate-100">
                         <div class="flex items-start gap-3">
                             <div class="bg-cscDarkBlue text-white font-extrabold text-base px-3.5 py-1.5 rounded-xl shrink-0">
-                                ${order.token}
+                                ${order.token || '#---'}
                             </div>
                             <div>
-                                <h4 class="font-bold text-slate-800 text-sm sm:text-base">${order.customerName} <span class="text-xs font-normal text-slate-500">(${order.customerMobile})</span></h4>
-                                <p class="text-xs text-slate-500 mt-0.5">${order.time} • <strong>${order.printType}</strong> • <strong>${order.printSide}</strong> • ${order.pages} पेज × ${order.copies} कॉपी</p>
+                                <h4 class="font-bold text-slate-800 text-sm sm:text-base">${order.customerName || 'ग्राहक'} <span class="text-xs font-normal text-slate-500">(${order.mobile || '—'})</span></h4>
+                                <p class="text-xs text-slate-500 mt-0.5">${formatOrderTime(order.createdAt)} • <strong>${order.printType || ''}</strong> • <strong>${order.side || ''}</strong> • ${order.pages || 1} पेज × ${order.copies || 1} कॉपी</p>
                             </div>
                         </div>
                         <div class="flex items-center gap-3 shrink-0">
-                            <span class="text-lg font-extrabold text-cscBlue">₹${order.totalAmount}</span>
+                            <span class="text-lg font-extrabold text-cscBlue">₹${order.totalAmount || 0}</span>
                             ${getStatusBadge(order.status)}
                         </div>
                     </div>
@@ -915,8 +999,8 @@
                             class="flex-1 min-w-[120px] bg-blue-50 hover:bg-cscBlue hover:text-white disabled:opacity-40 disabled:pointer-events-none text-cscBlue border border-blue-200 font-bold py-2.5 px-3 rounded-xl text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5">
                             <i class="fa-solid fa-check"></i> Accept करें
                         </button>
-                        <button onclick="openFilePreview('${order.id}', 0)"
-                            class="flex-1 min-w-[155px] bg-cscOrange hover:bg-orange-600 text-white font-bold py-2.5 px-3 rounded-xl text-xs sm:text-sm shadow-sm transition-all flex items-center justify-center gap-1.5">
+                        <button onclick="openAndPrintFile('${firstFileUrl}')" ${!firstFileUrl ? 'disabled' : ''}
+                            class="flex-1 min-w-[155px] bg-cscOrange hover:bg-orange-600 disabled:opacity-40 text-white font-bold py-2.5 px-3 rounded-xl text-xs sm:text-sm shadow-sm transition-all flex items-center justify-center gap-1.5">
                             <i class="fa-solid fa-print"></i> फाइल खोलें / प्रिंट करें
                         </button>
                         <button onclick="updateOrderStatus('${order.id}', 'Completed')" ${order.status === 'Completed' ? 'disabled' : ''}
@@ -929,69 +1013,25 @@
             });
         }
 
-        window.updateOrderStatus = function(orderId, newStatus) {
-            const orders = getOrders();
-            const target = orders.find(o => o.id === orderId);
-            if (target) {
-                target.status = newStatus;
-                saveOrders(orders);
-                renderOrders();
+        window.updateOrderStatus = async function(orderId, newStatus) {
+            if (!window.db || !window.fb) return;
+            try {
+                const { doc, updateDoc } = window.fb;
+                await updateDoc(doc(window.db, 'printOrders', orderId), { status: newStatus });
+                showToast(`स्टेटस "${newStatus}" अपडेट हो गया!`, 'success');
+            } catch (err) {
+                console.error('Status update error:', err);
+                showToast('स्टेटस अपडेट करने में समस्या आई।', 'error');
             }
+        };
+
+        window.openAndPrintFile = function(url) {
+            if (!url) return;
+            window.open(url, '_blank', 'noopener,noreferrer');
         };
 
         document.getElementById('clear-orders-btn').addEventListener('click', () => {
-            saveOrders([]);
-            renderOrders();
-        });
-
-        // ==========================================
-        // FILE PREVIEW & PRINT MODAL
-        // ==========================================
-        const previewModal = document.getElementById('preview-modal');
-        const previewContent = document.getElementById('preview-content');
-        const previewFileTitle = document.getElementById('preview-file-title');
-        let currentPreviewDataUrl = null;
-
-        window.openFilePreview = function(orderId, fileIdx) {
-            const orders = getOrders();
-            const order = orders.find(o => o.id === orderId);
-            if (!order || !order.files || !order.files[fileIdx]) return;
-            const file = order.files[fileIdx];
-
-            previewFileTitle.textContent = `${order.token} - ${file.name}`;
-            currentPreviewDataUrl = file.dataUrl;
-
-            if (!file.dataUrl) {
-                previewContent.innerHTML = `
-                    <div class="text-center p-8 text-slate-600">
-                        <i class="fa-solid fa-file-circle-exclamation text-4xl text-amber-500 mb-3"></i>
-                        <p class="font-bold">यह फाइल डेमो स्टोरेज से बड़ी है</p>
-                        <p class="text-xs mt-1">लाइव Firebase जुड़ने पर आप यहाँ किसी भी बड़ी फाइल को सीधे खोलकर प्रिंट कर सकेंगे।</p>
-                    </div>
-                `;
-            } else if (file.type === 'application/pdf') {
-                previewContent.innerHTML = `<iframe src="${file.dataUrl}" class="w-full h-[65vh] rounded-lg border bg-white"></iframe>`;
-            } else {
-                previewContent.innerHTML = `<img src="${file.dataUrl}" alt="${file.name}" class="max-h-[65vh] rounded-lg shadow-md object-contain bg-white">`;
-            }
-            previewModal.classList.remove('hidden');
-        };
-
-        document.getElementById('close-preview-modal-btn').addEventListener('click', () => previewModal.classList.add('hidden'));
-
-        document.getElementById('trigger-print-btn').addEventListener('click', () => {
-            if (!currentPreviewDataUrl) {
-                window.print();
-                return;
-            }
-            const printWin = window.open('', '_blank');
-            if (!printWin) return;
-            if (currentPreviewDataUrl.startsWith('data:application/pdf')) {
-                printWin.document.write(`<iframe src="${currentPreviewDataUrl}" style="width:100%;height:100%;border:0;"></iframe>`);
-            } else {
-                printWin.document.write(`<img src="${currentPreviewDataUrl}" style="max-width:100%;display:block;margin:auto;" onload="window.print();">`);
-            }
-            printWin.document.close();
+            showToast('सुरक्षा के लिए पुराने ऑर्डर Firebase Console से हटाए जा सकते हैं।', 'info');
         });
 
         // ==========================================
@@ -1028,11 +1068,10 @@
         document.getElementById('open-printer-guide-btn').addEventListener('click', () => printerGuideModal.classList.remove('hidden'));
         document.getElementById('close-printer-guide-btn').addEventListener('click', () => printerGuideModal.classList.add('hidden'));
 
-        // Live sync across tabs using storage event
-        window.addEventListener('storage', (e) => {
-            if (e.key === STORAGE_KEY && isOwnerUnlocked && !ownerDashboardView.classList.contains('hidden')) {
-                playNotificationBeep();
-                renderOrders();
+        // Start listener if owner unlocks before firebase-ready
+        window.addEventListener('firebase-ready', () => {
+            if (isOwnerUnlocked) {
+                startRealtimeOrdersListener();
             }
         });
 
